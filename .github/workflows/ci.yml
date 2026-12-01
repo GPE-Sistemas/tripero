@@ -1,0 +1,58 @@
+name: CI
+
+# Verificación automática de cada cambio antes de que entre a main. Hasta ahora, a lo
+# sumo, se comprobaba el build de la imagen después del merge.
+#
+# Medido en local el 1-dic-2026 sobre origin/main de este repositorio:
+#   build ok; lint sin --fix: 713 problemas (643 errores); tests: 14 de 21 pasan, fallan 7 del StateMachineService.
+#
+# Frenan: el build.
+# Avisan: el lint, los tests y las vulnerabilidades de dependencias.
+# Cuando lo que avisa quede limpio, quitar su `continue-on-error`.
+#
+# El lint se corre sin `--fix` a propósito. El script `npm run lint` lo lleva y,
+# en el Dockerfile, corrige en silencio en vez de fallar.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Misma versión mayor que la imagen (Dockerfile).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # `npm install` y no `npm ci`, igual que el Dockerfile.
+      - name: Dependencias
+        run: npm install --no-audit --no-fund
+
+      - name: Lint (avisa, no frena)
+        continue-on-error: true
+        run: npx eslint "{src,apps,libs,test}/**/*.ts"
+
+      - name: Build
+        run: npm run build
+
+      - name: Tests (avisa, no frena)
+        continue-on-error: true
+        run: npm test
+
+      # Solo dependencias de producción; alto o crítico.
+      - name: Vulnerabilidades de dependencias (avisa, no frena)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high

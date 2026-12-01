@@ -1,0 +1,7 @@
+# Configuración de gitleaks para este repo. Corre en CI sobre cada push (ver
+# .github/workflows/secretos.yml). Extiende las reglas por defecto.
+#
+# Sin excepciones todavía: las que hagan falta se agregan cuando aparezca un
+# falso positivo real, con el motivo al lado.
+[extend]
+useDefault = true
