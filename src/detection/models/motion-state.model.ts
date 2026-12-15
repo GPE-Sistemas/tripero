@@ -82,6 +82,16 @@ export interface IDeviceMotionState {
   stopStartLon?: number;
   stopReason?: 'ignition_off' | 'no_movement' | 'gap' | 'parking';
   stopMetadata?: Record<string, any>; // Metadata del stop (se propaga del position event)
+  // Tiempo con el motor encendido dentro de la parada en curso (segundos). `stopReason` sólo
+  // dice cómo EMPEZÓ la parada (casi siempre IDLE unos segundos antes de apagar); esto dice
+  // cuánto estuvo encendido de verdad. Cada intervalo entre reportes cuenta según la ignición
+  // del reporte anterior; los silencios > maxGapDuration cuentan como apagado.
+  stopIgnitionOnSec?: number;
+  // true si durante la parada el device estuvo en modo ignición (sensor activo). Si es false
+  // el tiempo encendido no se conoce (motion-only) y se publica null.
+  stopIgnitionTracked?: boolean;
+  // Modo ignición vigente en la última posición procesada (shouldUseIgnition).
+  ignitionModeActive?: boolean;
 
   // Última posición
   lastTimestamp: number;

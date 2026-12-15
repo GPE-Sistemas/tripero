@@ -69,4 +69,11 @@ export class StopResponseDto {
    * no representan un cierre real.
    */
   isActive?: boolean;
+
+  /**
+   * Segundos con el motor encendido durante la parada (en una parada en curso, hasta el
+   * último refresco, cada ~60s). null = sin dato: paradas anteriores a este campo o device
+   * sin sensor de ignición. Usar esto y no `reason` para saber si el motor estuvo encendido.
+   */
+  ignitionOnSeconds?: number | null;
 }

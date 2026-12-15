@@ -60,6 +60,8 @@ export interface IStateTransitionResult {
     startLon: number;
     reason?: 'ignition_off' | 'no_movement' | 'gap' | 'parking';
     metadata?: Record<string, any>;
+    ignitionOnSec?: number;
+    ignitionTracked?: boolean;
   };
 
   // Información de overnight gap (para tracking de problemas de energía)
@@ -131,6 +133,12 @@ export class StateMachineService {
 
     // Actualizar estado
     const updatedState = this.updateState(position, currentState, newState);
+    this.accumulateStopIgnition(
+      position,
+      currentState,
+      updatedState,
+      ignitionContext,
+    );
 
     // Determinar acciones
     const actions = this.determineActions(
@@ -261,6 +269,8 @@ export class StateMachineService {
         startLon: updatedState.stopStartLon ?? updatedState.lastLon,
         reason: updatedState.stopReason,
         metadata: updatedState.stopMetadata,
+        ignitionOnSec: updatedState.stopIgnitionOnSec,
+        ignitionTracked: updatedState.stopIgnitionTracked,
       };
     }
 
@@ -280,6 +290,10 @@ export class StateMachineService {
       updatedState.stopStartLat = ss?.lat ?? position.latitude;
       updatedState.stopStartLon = ss?.lon ?? position.longitude;
       updatedState.stopReason = ss?.reason ?? this.determineStopReason(newState, position);
+      // Parada nueva: el tiempo encendido arranca en 0 (un 'gap' backdateado es silencio =
+      // apagado, así que tampoco suma).
+      updatedState.stopIgnitionOnSec = 0;
+      updatedState.stopIgnitionTracked = updatedState.ignitionModeActive ?? false;
     }
 
     return {
@@ -324,6 +338,7 @@ export class StateMachineService {
       lastLon: position.longitude,
       lastSpeed: position.speed,
       lastIgnition: position.ignition ?? false,
+      ignitionModeActive: useIgnition,
       lastUpdate: Date.now(),
       version: 1,
       recentPositions: [
@@ -380,6 +395,8 @@ export class StateMachineService {
       deviceState.stopStartLat = position.latitude;
       deviceState.stopStartLon = position.longitude;
       deviceState.stopReason = stopReason;
+      deviceState.stopIgnitionOnSec = 0;
+      deviceState.stopIgnitionTracked = useIgnition;
     }
 
     return {
@@ -900,6 +917,12 @@ export class StateMachineService {
       ignitionContext,
     );
     const updatedState = this.updateState(position, currentState, newState);
+    this.accumulateStopIgnition(
+      position,
+      currentState,
+      updatedState,
+      ignitionContext,
+    );
 
     // CLAVE: usar la MISMA lógica de transiciones que el flujo normal, NO resetear como
     // "primera posición". Si el vehículo sigue detenido a través del gap (reportes espaciados
@@ -1106,6 +1129,43 @@ export class StateMachineService {
    */
   private generateStopId(deviceId: string): string {
     return `stop_${deviceId}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  }
+
+  /**
+   * Suma al stop en curso el intervalo desde la posición anterior hasta ésta, como motor
+   * encendido o apagado según la ignición de la posición ANTERIOR (es la que valía durante
+   * el intervalo). Los silencios > maxGapDuration cuentan como apagado: un equipo con el
+   * motor andando reporta seguido, un silencio largo es el tracker dormido.
+   *
+   * Corre antes de applyTransition: si en esta posición la parada se cierra, el intervalo
+   * ya quedó sumado; si se abre una nueva, applyTransition la arranca en 0.
+   */
+  private accumulateStopIgnition(
+    position: IPositionEvent,
+    currentState: IDeviceMotionState,
+    updatedState: IDeviceMotionState,
+    ignitionContext?: IIgnitionContext,
+  ): void {
+    const useIgnition = this.shouldUseIgnition(ignitionContext);
+    updatedState.ignitionModeActive = useIgnition;
+    if (!currentState.currentStopId) return;
+    // Parada abierta antes de que existiera este conteo (deploy, o estado restaurado sin el
+    // campo): no se sabe cuánto estuvo encendida antes, queda sin dato en vez de un parcial.
+    if (currentState.stopIgnitionOnSec === undefined) {
+      updatedState.stopIgnitionTracked = false;
+      return;
+    }
+
+    const dtSec = (position.timestamp - currentState.lastTimestamp) / 1000;
+    const encendido =
+      useIgnition &&
+      currentState.lastIgnition &&
+      dtSec > 0 &&
+      dtSec <= this.thresholds.maxGapDuration;
+    updatedState.stopIgnitionOnSec =
+      currentState.stopIgnitionOnSec + (encendido ? dtSec : 0);
+    updatedState.stopIgnitionTracked =
+      (currentState.stopIgnitionTracked ?? false) || useIgnition;
   }
 
   /**

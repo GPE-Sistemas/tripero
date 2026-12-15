@@ -94,7 +94,36 @@ describe('PositionProcessorService — heartbeat de parada en curso', () => {
 
     await service.processPosition(pos());
 
-    expect(stopRepository.touchStop).toHaveBeenCalledWith('stop_parada_en_curso');
+    // Sin sensor de ignición: el tiempo encendido no se conoce → null.
+    expect(stopRepository.touchStop).toHaveBeenCalledWith(
+      'stop_parada_en_curso',
+      null,
+    );
+  });
+
+  it('refresca también el tiempo con motor encendido de la parada en curso', async () => {
+    stateMachine.processPosition.mockReturnValue({
+      previousState: 'IDLE',
+      newState: 'STOPPED',
+      transitionOccurred: true,
+      reason: 'ignition_off',
+      actions: { ...baseActions },
+      updatedState: {
+        deviceId: '869131070495653',
+        currentStopId: 'stop_parada_en_curso',
+        currentTripId: undefined,
+        lastTimestamp: 1_000_000,
+        stopIgnitionTracked: true,
+        stopIgnitionOnSec: 125.4,
+      },
+    });
+
+    await service.processPosition(pos());
+
+    expect(stopRepository.touchStop).toHaveBeenCalledWith(
+      'stop_parada_en_curso',
+      125,
+    );
   });
 
   it('NO llama touchStop si no hay parada activa', async () => {

@@ -56,6 +56,9 @@ export interface IStopStartedEvent {
   currentState: 'STOPPED' | 'IDLE' | 'MOVING'; // Estado actual (siempre IDLE)
   odometer: number; // Odómetro total en metros (incluye offset)
   metadata?: Record<string, any>; // Metadata personalizado (ej: tenant_id, fleet_id, etc.)
+  // Segundos con el motor encendido dentro de la parada (0 al empezar). null si el device
+  // no tiene sensor de ignición activo (motion-only): no se sabe.
+  ignitionOnSeconds?: number | null;
 }
 
 export interface IStopCompletedEvent {
@@ -73,6 +76,9 @@ export interface IStopCompletedEvent {
   currentState: 'STOPPED' | 'IDLE' | 'MOVING'; // Estado actual (MOVING si retoma movimiento)
   odometer: number; // Odómetro total en metros (incluye offset)
   metadata?: Record<string, any>; // Metadata personalizado (ej: tenant_id, fleet_id, etc.)
+  // Segundos con el motor encendido durante la parada. `reason` sólo dice cómo EMPEZÓ
+  // (casi siempre no_movement aunque después se apague el motor). null = sin sensor.
+  ignitionOnSeconds?: number | null;
 }
 
 /**

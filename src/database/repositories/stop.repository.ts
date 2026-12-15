@@ -11,6 +11,7 @@ export interface ICreateStopData {
   longitude: number;
   address?: string | null;
   reason?: string;
+  ignition_on_seconds?: number | null;
   trip_id?: string;
   start_odometer?: number;
   metadata?: Record<string, any>;
@@ -23,6 +24,7 @@ export interface IUpdateStopData {
   is_active?: boolean;
   end_odometer?: number;
   metadata?: Record<string, any>;
+  ignition_on_seconds?: number | null;
 }
 
 @Injectable()
@@ -79,8 +81,23 @@ export class StopRepository {
    * cierre como huérfana una parada EN CURSO. Si el tracker deja de reportar, updated_at
    * deja de avanzar y el cleanup la cierra al último heartbeat (≈ último reporte real).
    */
-  async touchStop(id: string): Promise<void> {
-    await this.stopRepo.update({ id }, { updated_at: new Date() });
+  /**
+   * Refresca updated_at de la parada en curso y, si viene, el tiempo con motor encendido
+   * acumulado hasta ahora (así una parada abierta también lo informa).
+   */
+  async touchStop(
+    id: string,
+    ignitionOnSeconds?: number | null,
+  ): Promise<void> {
+    await this.stopRepo.update(
+      { id },
+      {
+        updated_at: new Date(),
+        ...(ignitionOnSeconds !== undefined
+          ? { ignition_on_seconds: ignitionOnSeconds }
+          : {}),
+      },
+    );
   }
 
   async findByTrip(trip_id: string): Promise<Stop[]> {

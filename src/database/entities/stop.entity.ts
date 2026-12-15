@@ -50,6 +50,12 @@ export class Stop {
   @Column({ type: 'text', name: 'reason', default: 'ignition_off' })
   reason: string; // 'ignition_off' | 'no_movement' | 'parking'
 
+  // Segundos con el motor encendido durante la parada. `reason` sólo dice cómo empezó la
+  // parada; esto dice cuánto estuvo encendido de verdad. null = sin dato (paradas anteriores
+  // a este campo, o device sin sensor de ignición).
+  @Column({ type: 'int', name: 'ignition_on_seconds', nullable: true })
+  ignition_on_seconds: number | null;
+
   @Column({ type: 'float8', name: 'start_odometer', nullable: true })
   start_odometer: number | null;
 

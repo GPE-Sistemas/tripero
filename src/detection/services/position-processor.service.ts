@@ -142,7 +142,13 @@ export class PositionProcessorService {
       // 8b. Idem para la parada en curso: refrescar su updated_at mientras el tracker reporta.
       // Sin esto, una parada larga (vehículo estacionado) nunca refresca updated_at y el
       // orphan cleanup la cierra a los ~30min con duración ~0, haciéndola desaparecer del mapa.
-      await this.updateStopTimestamp(result.updatedState.currentStopId);
+      await this.updateStopTimestamp(
+        result.updatedState.currentStopId,
+        this.ignitionOnSeconds(
+          result.updatedState.stopIgnitionTracked,
+          result.updatedState.stopIgnitionOnSec,
+        ),
+      );
 
       this.processedCount++;
 
@@ -449,6 +455,8 @@ export class PositionProcessorService {
               startLon: result.previousStop.startLon,
               reason: result.previousStop.reason,
               metadata: result.previousStop.metadata,
+              ignitionTracked: result.previousStop.ignitionTracked,
+              ignitionOnSec: result.previousStop.ignitionOnSec,
             }
           : {
               stopId: updatedState.currentStopId,
@@ -457,6 +465,8 @@ export class PositionProcessorService {
               startLon: updatedState.stopStartLon,
               reason: updatedState.stopReason,
               metadata: updatedState.stopMetadata,
+              ignitionTracked: updatedState.stopIgnitionTracked,
+              ignitionOnSec: updatedState.stopIgnitionOnSec,
             };
 
         if (stopData.stopId && stopData.startTime !== undefined) {
@@ -486,6 +496,11 @@ export class PositionProcessorService {
               coordinates: [stopData.startLon, stopData.startLat],
             },
             reason: stopData.reason || 'no_movement',
+            ignitionOnSeconds: this.ignitionOnSeconds(
+              stopData.ignitionTracked,
+              stopData.ignitionOnSec,
+              Math.round(stopDuration),
+            ),
             currentState: (updatedState.currentMotionState || 'MOVING') as
               | 'STOPPED'
               | 'IDLE'
@@ -515,6 +530,8 @@ export class PositionProcessorService {
             updatedState.stopStartLon = undefined;
             updatedState.stopReason = undefined;
             updatedState.stopMetadata = undefined;
+            updatedState.stopIgnitionOnSec = undefined;
+            updatedState.stopIgnitionTracked = undefined;
 
             await this.deviceState.saveDeviceState(updatedState);
           }
@@ -554,6 +571,10 @@ export class PositionProcessorService {
             coordinates: [stopLon, stopLat],
           },
           reason,
+          ignitionOnSeconds: this.ignitionOnSeconds(
+            updatedState.stopIgnitionTracked,
+            0,
+          ),
           currentState: 'IDLE',
           odometer: Math.round(displayOdometer),
           metadata: stopMetadata,
@@ -605,6 +626,11 @@ export class PositionProcessorService {
           duration: gapDurationSec,
           location: { type: 'Point', coordinates: [g.startLon, g.startLat] },
           reason: 'gap',
+          // Un silencio cuenta como motor apagado.
+          ignitionOnSeconds: this.ignitionOnSeconds(
+            updatedState.ignitionModeActive,
+            0,
+          ),
           currentState: 'MOVING',
           odometer: Math.round(displayOdometer),
           metadata: { closureType: 'gap' },
@@ -840,6 +866,7 @@ export class PositionProcessorService {
    */
   private async updateStopTimestamp(
     stopId: string | undefined,
+    ignitionOnSeconds?: number | null,
   ): Promise<void> {
     if (!stopId) return;
 
@@ -849,7 +876,7 @@ export class PositionProcessorService {
 
       // Solo actualizar si pasaron más de 60 segundos desde el último update
       if (!lastUpdate || now - lastUpdate > this.TRIP_UPDATE_THROTTLE_MS) {
-        await this.stopRepository.touchStop(stopId);
+        await this.stopRepository.touchStop(stopId, ignitionOnSeconds);
         this.lastStopUpdateTime.set(stopId, now);
         this.logger.debug(
           `Updated stop ${stopId} timestamp (last update was ${lastUpdate ? Math.round((now - lastUpdate) / 1000) : 'never'}s ago)`,
@@ -861,6 +888,20 @@ export class PositionProcessorService {
         `Error updating stop timestamp for ${stopId}: ${error.message}`,
       );
     }
+  }
+
+  /**
+   * Segundos con motor encendido a publicar para una parada: null si el device no está en
+   * modo ignición (no se sabe), redondeado y sin pasarse de la duración si se conoce.
+   */
+  private ignitionOnSeconds(
+    tracked: boolean | undefined,
+    seconds: number | undefined,
+    maxSeconds?: number,
+  ): number | null {
+    if (!tracked) return null;
+    const s = Math.max(0, Math.round(seconds ?? 0));
+    return maxSeconds !== undefined ? Math.min(s, Math.max(0, maxSeconds)) : s;
   }
 
   /**
