@@ -5,8 +5,9 @@ import { MotionState, IDeviceMotionState } from '../models';
 import { IPositionEvent } from '../../interfaces';
 
 /**
- * Regresión del bug de stops perdidos en transiciones IDLE↔STOPPED.
- * Ver TRIPERO_AUDIT_REPORT.md — caso 7079 (2026-04-17).
+ * Ciclo de vida de las paradas en transiciones IDLE↔STOPPED (caso 7079, 2026-04-17):
+ * la parada no se fragmenta por toggles de ignición. Y el tiempo con motor encendido
+ * dentro de la parada (stopIgnitionOnSec) cuenta sólo lo que estuvo encendido.
  */
 describe('StateMachineService — stop lifecycle in IDLE↔STOPPED transitions', () => {
   let service: StateMachineService;
@@ -18,6 +19,9 @@ describe('StateMachineService — stop lifecycle in IDLE↔STOPPED transitions',
 
     service = module.get<StateMachineService>(StateMachineService);
   });
+
+  /** Device con sensor de ignición activo (modo Ignition-First). */
+  const IGN = { hasIgnition: true, lastIgnitionSeenAt: new Date() };
 
   /** Construye un IPositionEvent. */
   const pos = (overrides: Partial<IPositionEvent>): IPositionEvent => ({
@@ -50,6 +54,9 @@ describe('StateMachineService — stop lifecycle in IDLE↔STOPPED transitions',
     stopStartLat: -34.75,
     stopStartLon: -58.28,
     stopReason: 'no_movement',
+    // Encendido desde el inicio de la parada hasta el último reporte.
+    stopIgnitionOnSec: (lastTimestamp - stopStartTime) / 1000,
+    stopIgnitionTracked: true,
     recentPositions: [],
   });
 
@@ -73,93 +80,128 @@ describe('StateMachineService — stop lifecycle in IDLE↔STOPPED transitions',
     stopStartLat: -34.75,
     stopStartLon: -58.28,
     stopReason: 'ignition_off',
+    stopIgnitionOnSec: 0,
+    stopIgnitionTracked: true,
     recentPositions: [],
   });
 
   describe('IDLE → STOPPED (ignición se apaga durante parada)', () => {
-    it('marks both endStop and startStop', () => {
-      // t=0 el vehículo está IDLE con motor encendido
-      // t=120s el conductor apaga el motor → ignición OFF
+    // La parada NO se fragmenta por toggles de ignición: sigue siendo la misma.
+    it('keeps the same stop open (no endStop/startStop)', () => {
       const prior = idleStateWithStop(0, 60_000);
       const result = service.processPosition(
         pos({ timestamp: 120_000, ignition: false, speed: 0 }),
         prior,
+        IGN,
       );
 
       expect(result.previousState).toBe(MotionState.IDLE);
       expect(result.newState).toBe(MotionState.STOPPED);
-      expect(result.actions.endStop).toBe(true);
-      expect(result.actions.startStop).toBe(true);
+      expect(result.actions.endStop).toBe(false);
+      expect(result.actions.startStop).toBe(false);
+      expect(result.previousStop).toBeUndefined();
+      expect(result.updatedState.currentStopId).toBe('stop_7079_old_idle');
+      expect(result.updatedState.stopStartTime).toBe(0);
     });
 
-    it('captures previousStop with the old stop data', () => {
+    it('counts the interval before ignition off as engine on', () => {
+      // 0..60s encendido (ya acumulado), 60..120s el último reporte decía ON.
       const prior = idleStateWithStop(0, 60_000);
       const result = service.processPosition(
         pos({ timestamp: 120_000, ignition: false, speed: 0 }),
         prior,
+        IGN,
       );
 
-      // El snapshot debe apuntar al stop IDLE viejo, no al nuevo de STOPPED.
-      expect(result.previousStop).toBeDefined();
-      expect(result.previousStop!.stopId).toBe('stop_7079_old_idle');
-      expect(result.previousStop!.startTime).toBe(0);
-      expect(result.previousStop!.reason).toBe('no_movement');
-    });
-
-    it('rotates updatedState.currentStopId to a new value', () => {
-      const prior = idleStateWithStop(0, 60_000);
-      const result = service.processPosition(
-        pos({ timestamp: 120_000, ignition: false, speed: 0 }),
-        prior,
-      );
-
-      // Después de la transición, el state tiene el stop NUEVO.
-      expect(result.updatedState.currentStopId).toBeDefined();
-      expect(result.updatedState.currentStopId).not.toBe('stop_7079_old_idle');
-      expect(result.updatedState.stopStartTime).toBe(120_000);
-      expect(result.updatedState.stopReason).toBe('ignition_off');
-    });
-
-    it('preserves enough info to compute real duration of the old stop', () => {
-      // Simula parada real de 2 horas antes de que se apague la ignición.
-      const prior = idleStateWithStop(0, 7_200_000);
-      const result = service.processPosition(
-        pos({ timestamp: 7_200_000, ignition: false, speed: 0 }),
-        prior,
-      );
-
-      // duration del stop viejo = position.timestamp - previousStop.startTime
-      const duration = (7_200_000 - result.previousStop!.startTime) / 1000;
-      expect(duration).toBeCloseTo(7200, 0); // 2 horas
+      expect(result.updatedState.stopIgnitionOnSec).toBe(120);
+      expect(result.updatedState.stopIgnitionTracked).toBe(true);
     });
   });
 
   describe('STOPPED → IDLE (se enciende el motor después de parada larga)', () => {
-    it('marks both endStop and startStop', () => {
+    it('keeps the same stop and does not count the off interval', () => {
       // Gap pequeño entre lastTimestamp y position.timestamp para evitar handleLargeGap.
       const prior = stoppedStateWithStop(0, 7_199_000);
       const result = service.processPosition(
         pos({ timestamp: 7_200_000, ignition: true, speed: 0 }),
         prior,
+        IGN,
       );
 
       expect(result.previousState).toBe(MotionState.STOPPED);
       expect(result.newState).toBe(MotionState.IDLE);
-      expect(result.actions.endStop).toBe(true);
-      expect(result.actions.startStop).toBe(true);
+      expect(result.actions.endStop).toBe(false);
+      expect(result.actions.startStop).toBe(false);
+      expect(result.updatedState.currentStopId).toBe('stop_7079_old_stopped');
+      expect(result.updatedState.stopIgnitionOnSec).toBe(0);
+    });
+  });
+
+  describe('tiempo con motor encendido dentro de la parada', () => {
+    it('does not count a long silence as engine on', () => {
+      // Último reporte con ignición ON y después 20 min sin reportes (> maxGapDuration).
+      const prior = idleStateWithStop(0, 60_000);
+      const result = service.processPosition(
+        pos({ timestamp: 60_000 + 20 * 60_000, ignition: true, speed: 0 }),
+        prior,
+        IGN,
+      );
+
+      expect(result.updatedState.currentStopId).toBe('stop_7079_old_idle');
+      expect(result.updatedState.stopIgnitionOnSec).toBe(60);
     });
 
-    it('captures previousStop with the ignition_off stop data', () => {
-      const prior = stoppedStateWithStop(0, 7_199_000);
+    it('starts a new stop at 0 seconds on', () => {
+      const prior: IDeviceMotionState = {
+        deviceId: '7079',
+        state: MotionState.MOVING,
+        stateStartTime: 0,
+        lastTimestamp: 60_000,
+        lastLat: -34.75,
+        lastLon: -58.28,
+        lastSpeed: 30,
+        lastIgnition: true,
+        lastUpdate: 60_000,
+        version: 1,
+        recentPositions: [],
+      };
       const result = service.processPosition(
-        pos({ timestamp: 7_200_000, ignition: true, speed: 0 }),
+        pos({ timestamp: 61_000, ignition: true, speed: 0 }),
+        prior,
+        IGN,
+      );
+
+      expect(result.newState).toBe(MotionState.IDLE);
+      expect(result.actions.startStop).toBe(true);
+      expect(result.updatedState.stopReason).toBe('no_movement');
+      expect(result.updatedState.stopIgnitionOnSec).toBe(0);
+      expect(result.updatedState.stopIgnitionTracked).toBe(true);
+    });
+
+    it('leaves stops opened before this field without data', () => {
+      const prior = idleStateWithStop(0, 60_000);
+      delete prior.stopIgnitionOnSec;
+      delete prior.stopIgnitionTracked;
+      const result = service.processPosition(
+        pos({ timestamp: 120_000, ignition: false, speed: 0 }),
+        prior,
+        IGN,
+      );
+
+      expect(result.updatedState.stopIgnitionTracked).toBe(false);
+      expect(result.updatedState.stopIgnitionOnSec).toBeUndefined();
+    });
+
+    it('is not tracked for motion-only devices', () => {
+      const prior = stoppedStateWithStop(0, 60_000);
+      prior.stopIgnitionTracked = false;
+      const result = service.processPosition(
+        pos({ timestamp: 120_000, ignition: false, speed: 0 }),
         prior,
       );
 
-      expect(result.previousStop).toBeDefined();
-      expect(result.previousStop!.stopId).toBe('stop_7079_old_stopped');
-      expect(result.previousStop!.startTime).toBe(0);
-      expect(result.previousStop!.reason).toBe('ignition_off');
+      expect(result.updatedState.stopIgnitionTracked).toBe(false);
+      expect(result.updatedState.stopIgnitionOnSec).toBe(0);
     });
   });
 
@@ -173,6 +215,7 @@ describe('StateMachineService — stop lifecycle in IDLE↔STOPPED transitions',
       const result = service.processPosition(
         pos({ timestamp: 360_000, ignition: true, speed: 30 }),
         prior,
+        IGN,
       );
 
       expect(result.previousState).toBe(MotionState.IDLE);
@@ -209,6 +252,7 @@ describe('StateMachineService — stop lifecycle in IDLE↔STOPPED transitions',
       const result = service.processPosition(
         pos({ timestamp: 120_000, ignition: false, speed: 0 }),
         prior,
+        IGN,
       );
 
       expect(result.newState).toBe(MotionState.STOPPED);
@@ -223,57 +267,52 @@ describe('StateMachineService — stop lifecycle in IDLE↔STOPPED transitions',
      * Secuencia real del 2026-04-17:
      *   - IDLE con motor encendido durante 1 minuto
      *   - se apaga ignición (IDLE → STOPPED)
-     *   - quieto 2h 8min con motor apagado
+     *   - quieto 2h con motor apagado
      *   - se enciende ignición (STOPPED → IDLE)
      *   - se empieza a mover (IDLE → MOVING)
      *
-     * Resultado esperado tras el fix: NINGÚN snapshot se pierde. Los tres eventos
-     * `endStop` ven siempre un stop viejo con duración realista.
+     * Es UNA sola parada (no se fragmenta por la ignición). Al cerrarse dura ~2h y el
+     * motor estuvo encendido sólo ~61s: no tiene que salir como "detenido y encendido".
      */
-    it('chains transitions without losing any old stop data', () => {
-      // (1) t=0..60s — IDLE con motor encendido.
+    it('keeps one stop and reports only the real engine-on time', () => {
+      // (1) t=0..59s — IDLE con motor encendido.
       let state = idleStateWithStop(0, 59_000);
 
       // (2) t=60s — IDLE → STOPPED (ignición OFF).
       const r1 = service.processPosition(
         pos({ timestamp: 60_000, ignition: false, speed: 0 }),
         state,
+        IGN,
       );
-      expect(r1.previousStop?.stopId).toBe('stop_7079_old_idle');
-      expect(r1.actions.endStop && r1.actions.startStop).toBe(true);
+      expect(r1.actions.endStop || r1.actions.startStop).toBe(false);
       state = { ...r1.updatedState };
-      const stopStoppedId = state.currentStopId!;
 
-      // (3) t=60s..7260s — quieto 2h con motor apagado. Para evitar handleLargeGap,
-      // simulamos que el tracker siguió reportando cada cierto tiempo manteniendo
-      // lastTimestamp actualizado. Forzamos lastTimestamp justo antes del próximo evento.
+      // (3) quieto 2h con motor apagado; el tracker siguió reportando (sin gap).
       state.lastTimestamp = 7_259_000;
 
       // (4) t=7260s — STOPPED → IDLE (ignición ON, speed=0).
       const r2 = service.processPosition(
         pos({ timestamp: 7_260_000, ignition: true, speed: 0 }),
         state,
+        IGN,
       );
-      expect(r2.previousStop?.stopId).toBe(stopStoppedId);
-      // startTime del stop STOPPED = 60_000 (cuando se creó en r1).
-      const stoppedDuration = (7_260_000 - r2.previousStop!.startTime) / 1000;
-      expect(stoppedDuration).toBeCloseTo(7200, 0); // 2h
-      expect(r2.actions.endStop && r2.actions.startStop).toBe(true);
+      expect(r2.actions.endStop || r2.actions.startStop).toBe(false);
       state = { ...r2.updatedState };
-      const stopIdleId = state.currentStopId!;
 
-      // (5) t=7620s — IDLE → MOVING (speed > 5 km/h, promedio también).
+      // (5) t=7620s — IDLE → MOVING.
       state.lastTimestamp = 7_619_000;
       state.speedAvg30s = 30;
       const r3 = service.processPosition(
         pos({ timestamp: 7_620_000, ignition: true, speed: 30 }),
         state,
+        IGN,
       );
-      // Sólo endStop: previousStop no se usa, pero updatedState tiene el IDLE.
       expect(r3.actions.endStop).toBe(true);
       expect(r3.actions.startStop).toBe(false);
-      expect(r3.previousStop).toBeUndefined();
-      expect(r3.updatedState.currentStopId).toBe(stopIdleId);
+      expect(r3.updatedState.currentStopId).toBe('stop_7079_old_idle');
+      expect(r3.updatedState.stopStartTime).toBe(0);
+      // 59 (inicial) + 1 (59→60s, ON) + 0 (apagado) + 1 (7619→7620s, ON)
+      expect(r3.updatedState.stopIgnitionOnSec).toBe(61);
     });
   });
 });

@@ -132,6 +132,7 @@ export class StopPersistenceService implements OnModuleInit {
         longitude,
         address,
         reason: event.reason,
+        ignition_on_seconds: event.ignitionOnSeconds ?? null,
         trip_id: event.tripId,
         start_odometer: event.odometer,
         metadata: event.metadata,
@@ -184,6 +185,9 @@ export class StopPersistenceService implements OnModuleInit {
         is_active: false,
         end_odometer: event.odometer,
         metadata: event.metadata || stop.metadata || undefined,
+        ...(event.ignitionOnSeconds !== undefined
+          ? { ignition_on_seconds: event.ignitionOnSeconds }
+          : {}),
       });
 
       this.logger.log(

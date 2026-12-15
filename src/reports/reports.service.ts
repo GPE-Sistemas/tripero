@@ -345,6 +345,7 @@ export class ReportsService {
         endOdometer: stop.end_odometer ?? undefined,
         reason: stop.reason,
         isActive,
+        ignitionOnSeconds: stop.ignition_on_seconds ?? null,
       };
     });
   }
