@@ -35,7 +35,7 @@ jobs:
       # Misma versión mayor que la imagen (Dockerfile).
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 26
 
       # `npm install` y no `npm ci`, igual que el Dockerfile.
       - name: Dependencias
