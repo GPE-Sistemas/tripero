@@ -1,7 +1,7 @@
 # ==========================================
 # Build Stage
 # ==========================================
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 
 # Set working directory
 WORKDIR /app
@@ -21,7 +21,7 @@ RUN npm run build
 # ==========================================
 # Production Stage
 # ==========================================
-FROM node:20-alpine
+FROM node:26-alpine
 
 # Install dumb-init for proper signal handling
 RUN apk add --no-cache dumb-init
