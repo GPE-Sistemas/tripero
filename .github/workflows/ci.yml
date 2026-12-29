@@ -14,8 +14,8 @@ name: CI
 # en el Dockerfile, corrige en silencio en vez de fallar.
 
 on:
-  push:
-    branches: [main]
+  # Sólo en el PR: al mergear, main casi siempre queda igual a lo ya probado, y
+  # correr de nuevo gastaba minutos de Actions.
   pull_request:
 
 permissions:
@@ -30,7 +30,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      # Historial completo: lo necesita el control de secretos del final.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       # Misma versión mayor que la imagen (Dockerfile).
       - uses: actions/setup-node@v4
@@ -56,3 +59,31 @@ jobs:
       - name: Vulnerabilidades de dependencias (avisa, no frena)
         continue-on-error: true
         run: npm audit --omit=dev --audit-level=high
+
+      # Busca credenciales en los commits nuevos; el historial viejo no se mira.
+      # Va acá y no en un workflow aparte porque GitHub cobra cada job redondeado
+      # al minuto y esto tarda segundos. Corre aunque falle algo de lo anterior.
+      # gitleaks 8.30.1, publicada 2026-03-21, sha256 del tarball fijado abajo.
+      - name: Instalar gitleaks
+        if: ${{ !cancelled() }}
+        run: |
+          curl -sSfL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks
+
+      - name: Secretos en los commits nuevos
+        if: ${{ !cancelled() }}
+        env:
+          EVENTO: ${{ github.event_name }}
+          BASE_PR: ${{ github.event.pull_request.base.sha }}
+          ANTES: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENTO" = pull_request ]; then
+            RANGO="$BASE_PR..$SHA"
+          elif [ -z "$ANTES" ] || [ "$ANTES" = 0000000000000000000000000000000000000000 ]; then
+            RANGO="$SHA~1..$SHA"
+          else
+            RANGO="$ANTES..$SHA"
+          fi
+          ./gitleaks git . --log-opts="$RANGO" --config .gitleaks.toml --redact --no-banner
